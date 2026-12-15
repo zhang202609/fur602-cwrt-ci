@@ -1,0 +1,198 @@
+name: Build FUR-602 CloseWRT
+
+# 手动触发：Actions -> Build FUR-602 CloseWRT -> Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: '源码提交（完整 40 位 SHA；配方验证于 b69a0a5…fe30）'
+        required: true
+        default: 'b69a0a5426ff34a993f25ae629ef6c391dd6fe30'
+      version:
+        description: '版本标识（用于压缩包名与 Release 标签）'
+        required: true
+        default: 'v5'
+      make_jobs:
+        description: '并行编译任务数（runner 4 核 16GB 建议 4）'
+        required: false
+        default: '4'
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_REPO: https://github.com/Yuzhii0718/immortalwrt-mt798x-6.6-padavanonly.git
+  SOURCE_BRANCH: openwrt-24.10-6.6
+  BUILD_ROOT: /mnt/build_wrt
+  BUILD_DIR: /mnt/build_wrt/wrt
+
+concurrency:
+  group: fur602-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf \
+            /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell \
+            /usr/share/swift /usr/local/.ghcup 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential bzip2 ca-certificates ccache clang \
+            cmake cpio curl device-tree-compiler dos2unix file flex \
+            g++-multilib gawk gcc-multilib gettext git jq \
+            libelf-dev libncurses-dev libssl-dev python3 python3-setuptools \
+            rsync swig unzip wget xz-utils zlib1g-dev
+
+      - name: Initialization
+        run: |
+          sudo mkdir -p "$BUILD_ROOT"
+          sudo chown -R "$USER:$USER" "$BUILD_ROOT"
+          echo "DATE=$(TZ=Asia/Shanghai date +%y.%m.%d-%H.%M)" >> "$GITHUB_ENV"
+          df -h "$BUILD_ROOT"
+
+      - name: Fetch source
+        run: |
+          set -euo pipefail
+          cd "$BUILD_ROOT"
+          rm -rf wrt && mkdir wrt && cd wrt
+          git init -q
+          git remote add origin "$SOURCE_REPO"
+          COMMIT="${{ inputs.source_commit }}"
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_commit 需要完整 40 位 SHA（收到: $COMMIT）"
+            exit 1
+          fi
+          if ! git fetch --depth 1 origin "$COMMIT"; then
+            echo "::error::无法从 $SOURCE_REPO 拉取提交 $COMMIT"
+            exit 1
+          fi
+          git checkout -q FETCH_HEAD
+          {
+            echo "SOURCE_HASH=$(git rev-parse HEAD)"
+            echo "SOURCE_SHORT=$(git rev-parse --short HEAD)"
+          } >> "$GITHUB_ENV"
+          echo "源码提交: $(git rev-parse HEAD)"
+          git log -1 --oneline
+
+          # GitHub runner 上移除国内镜像，避免下载卡住
+          if [ -f scripts/projectsmirrors.json ]; then
+            jq -e --tab 'del(.[][] | select(test(".cn/|tencent|aliyun")))' \
+              scripts/projectsmirrors.json > scripts/projectsmirrors.json.tmp
+            mv scripts/projectsmirrors.json.tmp scripts/projectsmirrors.json
+          fi
+
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /mnt/build_wrt/wrt/staging_dir/host
+            /mnt/build_wrt/wrt/staging_dir/hostpkg
+            /mnt/build_wrt/wrt/staging_dir/toolchain-*
+            /mnt/build_wrt/wrt/.ccache
+          key: fur602-${{ inputs.source_commit }}-${{ hashFiles('recipe/files/config.seed', 'recipe/00-fur602-changes.patch') }}
+          restore-keys: |
+            fur602-${{ inputs.source_commit }}-
+            fur602-
+
+      - name: Prepare restored cache
+        if: steps.cache.outputs.cache-hit != ''
+        run: |
+          # 刷新时间戳，避免 OpenWrt 因文件时间过旧而重编工具链
+          find /mnt/build_wrt/wrt/staging_dir -type d -name stamp -not -path "*target*" |
+            while read -r DIR; do find "$DIR" -type f -exec touch {} +; done
+          mkdir -p /mnt/build_wrt/wrt/tmp
+          echo 1 > /mnt/build_wrt/wrt/tmp/.build
+
+      - name: Prepare recipe (patch, feeds, config, rust)
+        env:
+          SRC: /mnt/build_wrt/wrt
+        run: bash "$GITHUB_WORKSPACE/scripts/prepare.sh"
+
+      - name: Download source tarballs
+        run: |
+          cd "$BUILD_DIR"
+          if ! make download -j"$(nproc)"; then
+            echo "::warning::部分源码包下载失败，单线程重试"
+            make download -j1
+          fi
+
+      - name: Compile firmware
+        run: |
+          set -o pipefail
+          cd "$BUILD_DIR"
+          if ! make -j"${{ inputs.make_jobs }}" V=s 2>&1 | tee build.log; then
+            echo "::warning::并行编译失败，改用 -j1 继续（可能存在 OOM）"
+            make -j1 V=s 2>&1 | tee -a build.log
+          fi
+
+      - name: Upload build log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.version }}-${{ github.run_attempt }}
+          path: /mnt/build_wrt/wrt/build.log
+          retention-days: 14
+
+      - name: Package firmware
+        env:
+          SRC: /mnt/build_wrt/wrt
+          OUT: /mnt/build_wrt/upload
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ env.DATE }}
+          SOURCE_REPO: ${{ env.SOURCE_REPO }}
+        run: bash "$GITHUB_WORKSPACE/scripts/package.sh"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FUR602_CWRT_${{ inputs.version }}_traffic_${{ env.DATE }}
+          path: /mnt/build_wrt/upload/*.zip
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fur602-cwrt-${{ inputs.version }}-${{ env.DATE }}
+          name: FUR-602 CloseWRT ${{ inputs.version }} (${{ env.DATE }})
+          files: |
+            /mnt/build_wrt/upload/*.zip
+            /mnt/build_wrt/upload/SHA256SUMS.txt
+          body: |
+            **FUR-602 (MT7981) CloseWRT 流量统计版**
+
+            | 项 | 值 |
+            |---|---|
+            | 源码 | `${{ env.SOURCE_REPO }}` |
+            | 分支 | `${{ env.SOURCE_BRANCH }}` |
+            | 提交 | `${{ env.SOURCE_HASH }}` |
+            | 版本 | `${{ inputs.version }}` |
+            | 构建时间 | `${{ env.DATE }}` (UTC+8) |
+
+            ## 压缩包
+
+            | 文件 | 用途 |
+            |---|---|
+            | `FUR602_CWRT_${{ inputs.version }}_traffic_sysupgrade.zip` | Web 后台升级 / `sysupgrade`（**日常升级用这个**） |
+            | `FUR602_CWRT_${{ inputs.version }}_traffic_factory.zip` | U-Boot 首次刷机 / 恢复 |
+            | `FUR602_CWRT_${{ inputs.version }}_traffic_initramfs.zip` | initramfs 救砖 |
+
+            每个包内含固件 bin、`README.md`、`mt7981b-honor-fur-602.dts`、`SHA256SUMS.txt`。
+
+            - 默认地址：http://192.168.10.1
+            - 默认 WiFi：`CWRT-2.4G` / `CWRT-5G`，密码 `12345678`
+            - 同分支升级可保留配置；跨固件来源（闭源 ↔ 开源）不要保留
