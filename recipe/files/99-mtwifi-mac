@@ -1,0 +1,42 @@
+#!/bin/sh
+# Derive per-band wireless MAC addresses from the label (eth0) MAC.
+# Factory layout on this board: label = LAN MAC, +1 = WAN MAC,
+# 2.4G = label +2, 5G = label +3.
+# The closed-source mt_wifi driver only reads the MAC from eeprom 0x04 for
+# both bands and then sets the local-admin bit for the second band, which
+# makes ra0 and rax0 look almost identical. Writing MacAddress= into the
+# per-band .dat profile gives each band a distinct hardware address.
+
+BASE=$(cat /sys/class/net/eth0/address 2>/dev/null)
+case "$BASE" in
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+	*) exit 0 ;;
+esac
+
+BASE=$(echo "$BASE" | tr 'a-f' 'A-F')
+
+pre=$(echo "$BASE" | cut -d: -f1-5)
+last=$(echo "$BASE" | cut -d: -f6)
+n=$((0x$last))
+
+# avoid wrapping past ff
+[ "$n" -le 252 ] || exit 0
+
+mac24=$(printf '%s:%02x' "$pre" $((n + 2)))
+mac5g=$(printf '%s:%02x' "$pre" $((n + 3)))
+
+set_band_mac() {
+	dat="/etc/wireless/mediatek/mt7981.dbdc.$1.dat"
+	mac="$2"
+	[ -f "$dat" ] || return 0
+	if grep -q '^MacAddress=' "$dat"; then
+		sed -i "s|^MacAddress=.*|MacAddress=$mac|" "$dat"
+	else
+		sed -i "/^Default$/a MacAddress=$mac" "$dat"
+	fi
+}
+
+set_band_mac b0 "$mac24"
+set_band_mac b1 "$mac5g"
+
+exit 0

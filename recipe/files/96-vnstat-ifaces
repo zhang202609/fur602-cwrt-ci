@@ -1,0 +1,25 @@
+#!/bin/sh
+# Pre-select the interfaces vnStat should monitor, so that
+# luci-app-traffic (Status -> Network Traffic) has something to show
+# right after a fresh install.
+#
+# eth0 is the DSA CPU conduit: every LAN/WAN packet passes through it,
+# so its counters stay accurate even with HNAT / flow offloading enabled.
+# wan and br-lan are kept as convenience views (their counters can be
+# lower than reality when hardware offload is active).
+
+CFG=/etc/config/vnstat
+[ -f "$CFG" ] || exit 0
+
+# respect an existing selection
+if grep -qE "^[[:space:]]*list[[:space:]]+interface" "$CFG"; then
+	exit 0
+fi
+
+cat >> "$CFG" <<'EOF'
+	list interface 'eth0'
+	list interface 'wan'
+	list interface 'br-lan'
+EOF
+
+exit 0

@@ -1,0 +1,358 @@
+diff --git a/feeds.conf.default b/feeds.conf.default
+index 226dc09..5f3ebad 100644
+--- a/feeds.conf.default
++++ b/feeds.conf.default
+@@ -2,3 +2,6 @@ src-git packages https://github.com/immortalwrt/packages.git;openwrt-24.10
+ src-git luci https://github.com/immortalwrt/luci.git;openwrt-24.10
+ src-git routing https://github.com/openwrt/routing.git;openwrt-24.10
+ src-git telephony https://github.com/openwrt/telephony.git;openwrt-24.10
++src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main
++src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main
++src-git istore https://github.com/istoreos/istore.git;main
+diff --git a/package/base-files/files/bin/config_generate b/package/base-files/files/bin/config_generate
+index 97db27e..5fddc87 100755
+--- a/package/base-files/files/bin/config_generate
++++ b/package/base-files/files/bin/config_generate
+@@ -173,10 +173,10 @@ generate_network() {
+ 					case "$board" in
+ 						ruijie,ew-6000gx-pro*|\
+ 						ruijie,rg-x60*)
+-							ipad=${ipaddr:-"192.168.110.1"}
++							ipad=${ipaddr:-"192.168.10.1"}
+ 						;;
+ 						*) 
+-							ipad=${ipaddr:-"192.168.6.1"} 
++							ipad=${ipaddr:-"192.168.10.1"} 
+ 						;;
+ 					esac
+ 				;;
+@@ -328,7 +328,7 @@ generate_static_system() {
+ 	uci -q batch <<-EOF
+ 		delete system.@system[0]
+ 		add system system
+-		set system.@system[-1].hostname='ImmortalWrt'
++		set system.@system[-1].hostname='CWRT'
+ 		set system.@system[-1].timezone='UTC'
+ 		set system.@system[-1].ttylogin='0'
+ 		set system.@system[-1].log_size='128'
+diff --git a/package/mtk/applications/mtwifi-cfg/files/mtwifi.sh b/package/mtk/applications/mtwifi-cfg/files/mtwifi.sh
+index 25a7c4e..4da2096 100755
+--- a/package/mtk/applications/mtwifi-cfg/files/mtwifi.sh
++++ b/package/mtk/applications/mtwifi-cfg/files/mtwifi.sh
+@@ -20,7 +20,7 @@ detect_mtwifi() {
+ 					hwmode="11g"
+ 					htmode="HE40"
+ 					htbsscoex="1"
+-					ssid="ImmortalWrt-2.4G"
++					ssid="CWRT-2.4G"
+ 					dbdc_main="1"
+ 					txpower="100"
+ 					channel="auto"
+@@ -29,7 +29,7 @@ detect_mtwifi() {
+ 					hwmode="11a"
+ 					htmode="HE160"
+ 					htbsscoex="0"
+-					ssid="ImmortalWrt-5G"
++					ssid="CWRT-5G"
+ 					channel="36"
+ 					txpower="100"
+ 					dbdc_main="0"
+@@ -55,7 +55,8 @@ detect_mtwifi() {
+ 					set wireless.default_${dev}.network=lan
+ 					set wireless.default_${dev}.mode=ap
+ 					set wireless.default_${dev}.ssid=${ssid}
+-					set wireless.default_${dev}.encryption=none
++					set wireless.default_${dev}.encryption=psk2+ccmp
++					set wireless.default_${dev}.key=12345678
+ EOF
+ 				uci -q commit wireless
+ 			}
+diff --git a/package/mtk/drivers/mt_wifi/Makefile b/package/mtk/drivers/mt_wifi/Makefile
+index b33347a..6916d34 100644
+--- a/package/mtk/drivers/mt_wifi/Makefile
++++ b/package/mtk/drivers/mt_wifi/Makefile
+@@ -286,10 +286,8 @@ define KernelPackage/mt_wifi
+   DEPENDS:=+wifi-dats
+   DEPENDS+=+kmod-conninfra
+   DEPENDS+=+kmod-mediatek_hnat
+-  FILES:=$(PKG_BUILD_DIR)/mt_wifi_ap/mt_wifi.ko \
+-	$(PKG_BUILD_DIR)/mt_wifi/embedded/plug_in/warp_proxy/mtk_warp_proxy.ko
+-  DEPENDS+=+kmod-warp
+-  AUTOLOAD:=$(call AutoProbe,mt_wifi mtk_warp_proxy)
++  FILES:=$(PKG_BUILD_DIR)/mt_wifi_ap/mt_wifi.ko
++  AUTOLOAD:=$(call AutoProbe,mt_wifi)
+   SUBMENU:=Drivers
+   MENU:=1
+ endef
+diff --git a/package/mtk/drivers/mt_wifi/patches/041-fix-saeinstance-entry-prototype.patch b/package/mtk/drivers/mt_wifi/patches/041-fix-saeinstance-entry-prototype.patch
+new file mode 100644
+index 0000000..404a030
+--- /dev/null
++++ b/package/mtk/drivers/mt_wifi/patches/041-fix-saeinstance-entry-prototype.patch
+@@ -0,0 +1,11 @@
++--- a/mt_wifi/embedded/include/security/sae.h
+++++ b/mt_wifi/embedded/include/security/sae.h
++@@ -65,4 +65,8 @@
++ VOID delete_sae_instance(
++ 	IN SAE_INSTANCE *pSaeIns);
++ 
+++VOID delete_saeinstance_entry(
+++	IN SAE_CFG *pSaeCfg,
+++	IN MAC_TABLE_ENTRY *pEntry);
+++
++ UCHAR set_sae_instance_removable(
+diff --git a/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/eeprom.c b/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/eeprom.c
+index 583d92e..9b4f3cf 100644
+--- a/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/eeprom.c
++++ b/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/eeprom.c
+@@ -1,3 +1,7 @@
++/* 6.6 backport: pre-cal image blobs are not shipped in this tree */
++#define DISABLE_PRECAL_IMAGE_LOAD
++#undef PRE_CAL_TRX_SET1_SUPPORT
++#undef PRE_CAL_TRX_SET2_SUPPORT
+ /*
+  * Copyright (c) [2020], MediaTek Inc. All rights reserved.
+  *
+@@ -233,37 +237,6 @@ INT rtmp_read_txpwr_from_eeprom(RTMP_ADAPTER *pAd)
+ 
+ 	========================================================================
+ */
+-#if defined(LINUX)
+-extern int mt_wifi_get_band_mac(int band, unsigned char *mac);
+-
+-/*
+- * The factory EEPROM of some boards only carries the MediaTek reference MAC
+- * (e.g. 00:0C:43:xx:xx:xx) while the real address is stored elsewhere (like
+- * the "product_info" volume of Ruijie boards). OpenWrt describes such an
+- * address in the device tree - as it also does for the mt76 driver - so try
+- * to pick it up here.
+- *
+- * Only the first band is requested: this driver keeps a single
+- * pAd->CurrentAddress (the two bands share one card, see the profile merge in
+- * multi_profile_merge_mac_address()) and derives the MAC of the secondary
+- * interface / other BSSes from it (first byte + 2).
+- */
+-static BOOLEAN RTMPGetMacFromDT(PRTMP_ADAPTER pAd, UCHAR *mac)
+-{
+-	USHORT i;
+-
+-	if (mt_wifi_get_band_mac(0, mac) != 0)
+-		return FALSE;
+-
+-	for (i = 0; i < MAC_ADDR_LEN; i++) {
+-		if (mac[i] != 0x00)
+-			return TRUE;
+-	}
+-
+-	return FALSE;
+-}
+-#endif /* LINUX */
+-
+ INT NICReadEEPROMParameters(RTMP_ADAPTER *pAd, RTMP_STRING *mac_addr)
+ {
+ 	USHORT i, value = 0;
+@@ -677,15 +650,6 @@ INT NICReadEEPROMParameters(RTMP_ADAPTER *pAd, RTMP_STRING *mac_addr)
+ 	MTWF_DBG(pAd, DBG_CAT_HW, DBG_SUBCAT_ALL, DBG_LVL_INFO, "E2PROM MAC: ="MACSTR"\n",
+ 			 MAC2STR(pAd->PermanentAddress));
+ 
+-#if defined(LINUX)
+-	/* Unconditional so the chosen MAC source can always be verified */
+-	pr_info("mt_wifi: MAC sources: local_admin=%d module_param=%s e2p="MACSTR"\n",
+-			pAd->bLocalAdminMAC,
+-			(mac_addr && strlen((RTMP_STRING *)mac_addr) == 17) ?
+-				(RTMP_STRING *)mac_addr : "(none)",
+-			MAC2STR(pAd->PermanentAddress));
+-#endif /* LINUX */
+-
+ 	/* Assign the actually working MAC Address */
+ 	if (pAd->bLocalAdminMAC) {
+ 		MTWF_DBG(pAd, DBG_CAT_HW, DBG_SUBCAT_ALL, DBG_LVL_INFO,
+@@ -709,13 +673,6 @@ INT NICReadEEPROMParameters(RTMP_ADAPTER *pAd, RTMP_STRING *mac_addr)
+ 		}
+ 
+ 		MTWF_DBG(pAd, DBG_CAT_HW, DBG_SUBCAT_ALL, DBG_LVL_INFO, "Use the MAC address what is assigned from Moudle Parameter.\n");
+-#if defined(LINUX)
+-	} else if (RTMPGetMacFromDT(pAd, pAd->CurrentAddress) == TRUE) {
+-		COPY_MAC_ADDR(pAd->PermanentAddress, pAd->CurrentAddress);
+-		MTWF_DBG(pAd, DBG_CAT_HW, DBG_SUBCAT_ALL, DBG_LVL_INFO,
+-				 "Use the MAC address what is assigned from Device Tree: "MACSTR"\n",
+-				 MAC2STR(pAd->CurrentAddress));
+-#endif /* LINUX */
+ 	} else {
+ 		COPY_MAC_ADDR(pAd->CurrentAddress, pAd->PermanentAddress);
+ 		MTWF_DBG(pAd, DBG_CAT_HW, DBG_SUBCAT_ALL, DBG_LVL_INFO, "Use the MAC address what is assigned from EEPROM.\n");
+diff --git a/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/sniffer_radiotap.c b/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/sniffer_radiotap.c
+index 79e24c4..ac7006f 100644
+--- a/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/sniffer_radiotap.c
++++ b/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/common/sniffer_radiotap.c
+@@ -575,7 +575,7 @@ void send_radiotap_mt7615_monitor_packets(
+ 	memcpy((pOSPkt->data + mtk_rt_hdr->rt_hdr.it_len - MT7615_RMAC_LENGTH), rmac_info_buffer, MT7615_RMAC_LENGTH);
+ #endif
+ #endif
+-	netif_rx_ni(pOSPkt);
++	netif_rx(pOSPkt);
+ #ifdef SNIFFER_MT7615_RMAC_INC
+ 	os_free_mem(rmac_info_buffer);
+ #endif
+@@ -1127,7 +1127,7 @@ void send_radiotap_monitor_packets(
+ 	pOSPkt->pkt_type = PACKET_OTHERHOST;
+ 	pOSPkt->protocol = __constant_htons(ETH_P_80211_RAW);
+ 	pOSPkt->ip_summed = CHECKSUM_NONE;
+-	netif_rx_ni(pOSPkt);
++	netif_rx(pOSPkt);
+ 	return;
+ err_free_sk_buff:
+ 	RELEASE_NDIS_PACKET(NULL, pRxPacket, NDIS_STATUS_FAILURE);
+diff --git a/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/mcu/andes_mt.c b/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/mcu/andes_mt.c
+index 833a422..a776c3d 100644
+--- a/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/mcu/andes_mt.c
++++ b/package/mtk/drivers/mt_wifi/src/mt_wifi/embedded/mcu/andes_mt.c
+@@ -1,3 +1,11 @@
++/* 6.6 backport: chip headers no longer define PRECALPART_OFFSET */
++#ifndef PRECALPART_OFFSET
++#ifdef CAL_FLASH_OFFSET
++#define PRECALPART_OFFSET CAL_FLASH_OFFSET
++#else
++#define PRECALPART_OFFSET 0xE10
++#endif
++#endif /* PRECALPART_OFFSET_FALLBACK */
+ /*
+  * Copyright (c) [2020], MediaTek Inc. All rights reserved.
+  *
+diff --git a/package/mtk/drivers/mt_wifi/src/mt_wifi/os/linux/rt_profile.c b/package/mtk/drivers/mt_wifi/src/mt_wifi/os/linux/rt_profile.c
+index cbdf65c..811d8b6 100644
+--- a/package/mtk/drivers/mt_wifi/src/mt_wifi/os/linux/rt_profile.c
++++ b/package/mtk/drivers/mt_wifi/src/mt_wifi/os/linux/rt_profile.c
+@@ -1411,7 +1411,7 @@ void announce_802_11_radiotap_packet(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket, st
+ 	if (pOSPkt->dev == NULL)
+ 		RELEASE_NDIS_PACKET(pAd, pPacket, NDIS_STATUS_FAILURE);
+ 	else
+-		netif_rx_ni(pOSPkt);
++		netif_rx(pOSPkt);
+ 
+ }
+ #endif
+diff --git a/package/mtk/drivers/mt_wifi/src/mt_wifi_ap/Makefile b/package/mtk/drivers/mt_wifi/src/mt_wifi_ap/Makefile
+index edd2700..8c44f3d 100755
+--- a/package/mtk/drivers/mt_wifi/src/mt_wifi_ap/Makefile
++++ b/package/mtk/drivers/mt_wifi/src/mt_wifi_ap/Makefile
+@@ -1341,9 +1341,9 @@ EXTRA_CFLAGS += -DRATE_ADAPT_AGBS_SUPPORT
+ EXTRA_CFLAGS += -DRACTRL_FW_OFFLOAD_SUPPORT
+ EXTRA_CFLAGS += -DCONFIG_TX_DELAY
+ EXTRA_CFLAGS += -DRELEASE_EXCLUDE
+-EXTRA_CFLAGS += -DPRE_CAL_TRX_SET1_SUPPORT
++#EXTRA_CFLAGS += -DPRE_CAL_TRX_SET1_SUPPORT
+ EXTRA_CFLAGS += -DRLM_CAL_CACHE_SUPPORT
+-EXTRA_CFLAGS += -DPRE_CAL_TRX_SET2_SUPPORT
++#EXTRA_CFLAGS += -DPRE_CAL_TRX_SET2_SUPPORT
+ EXTRA_CFLAGS += -DOUI_CHECK_SUPPORT
+ ifeq ($(CONFIG_G_BAND_256QAM_SUPPORT),y)
+ EXTRA_CFLAGS += -DG_BAND_256QAM
+diff --git a/target/linux/mediatek/dts/mt7981b-honor-fur-602.dts b/target/linux/mediatek/dts/mt7981b-honor-fur-602.dts
+index 044d00c..5335084 100644
+--- a/target/linux/mediatek/dts/mt7981b-honor-fur-602.dts
++++ b/target/linux/mediatek/dts/mt7981b-honor-fur-602.dts
+@@ -70,7 +70,7 @@
+ 		reg = <0>;
+ 		phy-mode = "2500base-x";
+ 
+-		nvmem-cells = <&macaddr_factory_2a 0>;
++		nvmem-cells = <&macaddr_factory_24 0>;
+ 		nvmem-cell-names = "mac-address";
+ 
+ 		fixed-link {
+@@ -86,7 +86,7 @@
+ 		phy-mode = "gmii";
+ 		phy-handle = <&int_gbe_phy>;
+ 
+-		nvmem-cells = <&macaddr_factory_24 0>;
++		nvmem-cells = <&macaddr_factory_2a 0>;
+ 		nvmem-cell-names = "mac-address";
+ 	};
+ };
+@@ -219,16 +219,21 @@
+ 
+ 		port@0 {
+ 			reg = <0>;
+-			label = "lan1";
++			label = "wan";
+ 		};
+ 
+ 		port@1 {
+ 			reg = <1>;
+-			label = "lan2";
++			label = "lan1";
+ 		};
+ 
+ 		port@2 {
+ 			reg = <2>;
++			label = "lan2";
++		};
++
++		port@3 {
++			reg = <3>;
+ 			label = "lan3";
+ 		};
+ 
+@@ -254,6 +259,13 @@
+ 	status = "okay";
+ };
+ 
++&hnat {
++	mtketh-wan = "eth1";
++	mtketh-lan = "eth0";
++	mtketh-max-gmac = <2>;
++	status = "okay";
++};
++
+ &wifi {
+ 	nvmem-cells = <&eeprom_factory_0>;
+ 	nvmem-cell-names = "eeprom";
+diff --git a/target/linux/mediatek/filogic/base-files/etc/board.d/02_network b/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
+index 01ce8bd..9ad531f 100644
+--- a/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
++++ b/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
+@@ -8,13 +8,15 @@ mediatek_setup_interfaces()
+ 	local board="$1"
+ 
+ 	case $board in
++	honor,fur-602*)
++		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan
++		;;
+ 	abt,asr3000|\
+ 	cmcc,rax3000m*|\
+ 	cmcc,rax3000me|\
+ 	cmcc,xr30*|\
+ 	h3c,magic-nx30-pro|\
+ 	h3c,magic-nx30-pro-nmbm|\
+-	honor,fur-602*|\
+ 	imou,lc-hx3001|\
+ 	konka,komi-a31|\
+ 	netis,nx31|\
+diff --git a/target/linux/mediatek/filogic/config-6.6 b/target/linux/mediatek/filogic/config-6.6
+index a36a46b..d9cfea0 100644
+--- a/target/linux/mediatek/filogic/config-6.6
++++ b/target/linux/mediatek/filogic/config-6.6
+@@ -542,3 +542,4 @@ CONFIG_ZONE_DMA32=y
+ CONFIG_ZSTD_COMMON=y
+ CONFIG_ZSTD_COMPRESS=y
+ CONFIG_ZSTD_DECOMPRESS=y
++CONFIG_NET_MEDIATEK_HNAT=m
+diff --git a/target/linux/mediatek/image/filogic.mk b/target/linux/mediatek/image/filogic.mk
+index dc9faad..93fd083 100644
+--- a/target/linux/mediatek/image/filogic.mk
++++ b/target/linux/mediatek/image/filogic.mk
+@@ -1257,11 +1257,11 @@ TARGET_DEVICES += h3c_magic-nx30-pro-nmbm
+ 
+ define Device/honor_fur-602
+   DEVICE_VENDOR := HONOR
+-  DEVICE_MODEL := A10
++  DEVICE_MODEL := FUR-602
+   DEVICE_DTS := mt7981b-honor-fur-602
+   DEVICE_DTS_DIR := ../dts
+   SUPPORTED_DEVICES += mediatek,mt7981-spim-snand-rfb
+-  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
++  DEVICE_PACKAGES := kmod-mt_wifi mtwifi-cfg wifi-dats
+   UBINIZE_OPTS := -E 5
+   BLOCKSIZE := 128k
+   PAGESIZE := 2048
